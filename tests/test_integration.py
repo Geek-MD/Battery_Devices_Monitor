@@ -294,6 +294,12 @@ async def test_setup_deduplication_and_reactive_update(
             (update_type, notifications)
         ),
     )
+    # The deduplicated battery has August and Legrand registry devices. The
+    # notification must follow the button's actual association, even when it
+    # differs from the source device selected during discovery.
+    entity_registry.async_update_entity(reset_entity_id, device_id=legrand_device.id)
+    await hass.async_block_till_done()
+    assert entity_registry.async_get(reset_entity_id).device_id == legrand_device.id
     hass.states.async_set(
         "sensor.front_door_lock_battery",
         "60",
@@ -341,7 +347,8 @@ async def test_setup_deduplication_and_reactive_update(
     assert update_type is persistent_notification.UpdateType.ADDED
     notification = next(iter(notifications.values()))
     assert "increased from 10% to 61%" in notification["message"]
-    assert reset_entity_id in notification["message"]
+    assert f"/config/devices/device/{legrand_device.id}" in notification["message"]
+    assert f"/config/entities/entity/{reset_entity_id}" not in notification["message"]
 
     await hass.services.async_call(
         "button",

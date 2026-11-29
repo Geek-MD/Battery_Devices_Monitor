@@ -205,15 +205,21 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
                 continue
 
             device_name = device.get("name", device_id) if device else device_id
+            button_entry = entity_registry.async_get(button_entity_id)
+            button_device_id = button_entry.device_id if button_entry else None
+            if button_device_id:
+                button_url = f"/config/devices/device/{button_device_id}"
+            else:
+                button_url = f"/config/entities/entity/{button_entity_id}"
             persistent_notification.async_create(
                 self.hass,
                 title="Possible battery replacement detected",
                 message=(
                     f"**{device_name}** increased from {previous_level:g}% to "
                     f"{current_level:g}%. This may mean its battery was replaced.\n\n"
-                    f"[Open the Battery changed button]"
-                    f"(/config/entities/entity/{button_entity_id}) and press it to "
-                    "confirm the replacement and reset the last-change counter."
+                    f"[Open the device overview]({button_url}) and press "
+                    "**Battery changed** to confirm the replacement and reset the "
+                    "last-change counter."
                 ),
                 notification_id=self._battery_replacement_notification_id(tracking_id),
             )
