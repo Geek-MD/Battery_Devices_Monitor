@@ -205,6 +205,34 @@ automation:
             {% endfor %}
 ```
 
+### Optional: Use an Apple Reminders shopping list in Home Assistant
+
+Use **Reminders Sync** in the Home Assistant Companion app to connect your
+Apple Reminders shopping list to a Home Assistant to-do list. This setup works
+independently of Battery Devices Monitor.
+
+#### Reminders Sync in the iOS Companion app
+
+1. In Home Assistant, add [Local to-do](https://www.home-assistant.io/integrations/local_todo/)
+   and create a list, or use an existing [Shopping list](https://www.home-assistant.io/integrations/shopping_list/).
+2. On your iPhone or iPad, open the Home Assistant app and go to
+   **Settings → Companion app → Reminders Sync**. This setting is in the app's
+   **Companion app** menu. The documentation labels the feature as LABS.
+3. Grant the app access to Apple Reminders. On iOS or iPadOS 17 and later, choose
+   **Allow Full Access** when prompted.
+4. Tap **Add**, select your Apple Reminders shopping list and the Home Assistant
+   to-do list, choose **Two-way**, and tap **Save**.
+5. To display the list on a Home Assistant dashboard, add a **To-do list** card
+   and select the Home Assistant list.
+
+Reminders Sync works with iCloud lists that are visible in Apple Reminders on
+your iPhone or iPad. The Companion app performs the sync and needs access to
+both the Apple Reminders list and the Home Assistant to-do list. The Apple
+iCloud integration in Home Assistant is optional for this setup. To sync on
+demand, open **Reminders Sync** and tap **Sync now**. Background sync timing
+depends on iOS.
+[Companion app setup guide](https://companion.home-assistant.io/docs/integrations/ios-reminders-sync/)
+
 ## 🖥 Services
 
 ### `battery_devices_monitor.get_low_battery_devices`
