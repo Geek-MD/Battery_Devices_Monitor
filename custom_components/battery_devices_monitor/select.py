@@ -33,8 +33,13 @@ async def async_setup_entry(
     known_tracking_ids: set[str] = set()
 
     @callback
-    def async_add_battery_type_entities() -> None:
-        new_tracking_ids = set(coordinator.active_tracking_ids) - known_tracking_ids
+    def async_add_battery_selects() -> None:
+        """Add battery metadata selectors for discovered devices that are monitored."""
+        excluded = coordinator.excluded_tracking_ids
+        known_tracking_ids.difference_update(excluded)
+        new_tracking_ids = (
+            set(coordinator.active_tracking_ids) - excluded - known_tracking_ids
+        )
         if not new_tracking_ids:
             return
         known_tracking_ids.update(new_tracking_ids)
@@ -44,9 +49,9 @@ async def async_setup_entry(
             for entity_class in (BatteryTypeSelect, BatteryQuantitySelect)
         )
 
-    async_add_battery_type_entities()
+    async_add_battery_selects()
     config_entry.async_on_unload(
-        coordinator.async_add_listener(async_add_battery_type_entities)
+        coordinator.async_add_listener(async_add_battery_selects)
     )
 
 

@@ -34,8 +34,12 @@ async def async_setup_entry(
 
     @callback
     def async_add_battery_changed_buttons() -> None:
-        """Add a battery-changed button for every discovered device."""
-        new_tracking_ids = set(coordinator.active_tracking_ids) - known_tracking_ids
+        """Add replacement buttons for discovered devices that are monitored."""
+        excluded = coordinator.excluded_tracking_ids
+        known_tracking_ids.difference_update(excluded)
+        new_tracking_ids = (
+            set(coordinator.active_tracking_ids) - excluded - known_tracking_ids
+        )
         if not new_tracking_ids:
             return
         known_tracking_ids.update(new_tracking_ids)

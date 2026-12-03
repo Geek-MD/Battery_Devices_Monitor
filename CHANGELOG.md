@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.6] - 2026-12-03
+
+### Fixed
+
+- Honor device exclusions for possible battery replacement alerts and dismiss existing alerts for excluded devices.
+- Remove all per-device tracking entities for excluded devices and restore them with their saved values when the device is included again.
+
 ## [2.2.5] - 2026-12-03
 
 ### Fixed

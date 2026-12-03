@@ -20,9 +20,7 @@ from .const import (
     ATTR_EXCLUDED_DEVICES,
     ATTR_TOTAL_MONITORED_DEVICES,
     CONF_BATTERY_THRESHOLD,
-    CONF_EXCLUDED_DEVICES,
     DEFAULT_BATTERY_THRESHOLD,
-    DEFAULT_EXCLUDED_DEVICES,
     DOMAIN,
     EVENT_BATTERY_LOW,
     EVENT_BATTERY_UNAVAILABLE,
@@ -53,8 +51,12 @@ async def async_setup_entry(
 
     @callback
     def async_add_last_change_entities() -> None:
-        """Add a battery-change timestamp for every discovered device."""
-        new_tracking_ids = set(coordinator.active_tracking_ids) - known_tracking_ids
+        """Add battery-change timestamps for discovered devices that are monitored."""
+        excluded = coordinator.excluded_tracking_ids
+        known_tracking_ids.difference_update(excluded)
+        new_tracking_ids = (
+            set(coordinator.active_tracking_ids) - excluded - known_tracking_ids
+        )
         if not new_tracking_ids:
             return
         known_tracking_ids.update(new_tracking_ids)
@@ -162,17 +164,6 @@ class BatteryMonitorSensor(CoordinatorEntity[BatteryMonitorCoordinator], SensorE
             ),
         }
 
-    def _is_excluded(self, device: dict[str, Any], excluded: set[str]) -> bool:
-        """Support exclusions created before and after cross-source grouping."""
-        return bool(
-            excluded
-            & {
-                device["id"],
-                *device.get("source_ids", []),
-                *device.get("source_entity_ids", []),
-            }
-        )
-
     def _fire_events(
         self,
         low_devices: dict[str, dict[str, Any]],
@@ -235,11 +226,7 @@ class BatteryMonitorSensor(CoordinatorEntity[BatteryMonitorCoordinator], SensorE
         threshold = self._config_entry.options.get(
             CONF_BATTERY_THRESHOLD, DEFAULT_BATTERY_THRESHOLD
         )
-        excluded = set(
-            self._config_entry.options.get(
-                CONF_EXCLUDED_DEVICES, DEFAULT_EXCLUDED_DEVICES
-            )
-        )
+        excluded = self.coordinator.excluded_device_ids(self.coordinator.data)
         below: list[dict[str, Any]] = []
         above: list[dict[str, Any]] = []
         unavailable: list[dict[str, Any]] = []
@@ -248,7 +235,7 @@ class BatteryMonitorSensor(CoordinatorEntity[BatteryMonitorCoordinator], SensorE
         unavailable_event_data: dict[str, dict[str, Any]] = {}
 
         for device_id, device in self.coordinator.data.items():
-            if self._is_excluded(device, excluded):
+            if device_id in excluded:
                 excluded_devices.append(
                     {"name": device["name"], "area": device.get("area") or ""}
                 )

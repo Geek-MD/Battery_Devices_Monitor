@@ -49,6 +49,9 @@ A Home Assistant custom integration that monitors battery-powered devices, provi
 Requires Home Assistant 2026.9.0 or newer. This is the first Home Assistant release
 whose validation engine is Probatio.
 
+Version 2.2.6 applies device exclusions to possible battery replacement alerts
+and their related tracking entities.
+
 Version 2.2.5 classifies Battery Devices Monitor as a service so its existing
 configuration and entities appear under **Integrations** after updating and
 restarting Home Assistant.
@@ -89,7 +92,7 @@ to manage its entities. The battery tracking controls are also available on the
 corresponding device pages when the entities are associated with a device.
 
 - **Battery Threshold**: The battery level (1-100%) below which a device is considered to have a problem. Default is 20%.
-- **Excluded Devices**: Select one or more devices to exclude from monitoring. Devices are displayed with their assigned area (if any) in the format "Device Name (Area)" for easier identification. These can be configured in the integration options after initial setup.
+- **Excluded Devices**: Omit devices from battery alerts, including possible replacement notifications, and from per-device battery tracking entities. Devices are listed with their area when available.
 
 ## 📊 Usage
 
@@ -124,18 +127,18 @@ All percentages must be finite and between 0 and 100. If equally reliable percen
 
 ### Battery lifetime and type tracking
 
-For every deduplicated physical device, Battery Devices Monitor assigns its tracking entities directly to the corresponding existing Home Assistant device. It does not create a Battery Devices Monitor device for each battery. Sources without a device-registry association keep their tracking entities unassigned:
+For every monitored physical device, Battery Devices Monitor assigns its tracking entities directly to the corresponding existing Home Assistant device. It does not create a Battery Devices Monitor device for each battery. Sources without a device-registry association keep their tracking entities unassigned:
 
 - **Last battery change** (`sensor`): date and time when the current battery was first tracked or its replacement was last recorded.
 - **Battery changed** (`button`): press this after physically replacing the battery. The sensor immediately records the current date and time.
 - **Battery type** (`select`): a dropdown of common formats without quantities (for example, `AA` rather than `3x AA`). The integration first imports a value exposed through `battery_type`, `battery_size`, `battery_model`, or `battery_format` metadata (including dedicated type/size/model entities); otherwise the user can select it manually.
 - **Battery quantity** (`select`): the quantity of batteries required by the device, from 1 to 16. The integration detects `battery_number`, `battery_count`, `battery_quantity`, or `number_of_batteries` metadata and dedicated entities; otherwise the user can choose it manually.
 
-The replacement timestamp, battery type, and known source aliases are stored persistently by Home Assistant. They survive restarts and remain linked when a device changes its selected battery entity or is deduplicated through another integration. Tracking entities are created for every discovered battery device, including devices excluded from threshold alerts.
+The replacement timestamp, battery type, and known source aliases are stored persistently by Home Assistant. They survive restarts and remain linked when a device changes its selected battery entity or is deduplicated through another integration. Including a previously excluded device restores its tracking entities and stored values.
 
 Because the last-change timestamp, battery type, and battery count are stored independently of the live source, their tracking entities remain available if the source entity temporarily disappears. They become unavailable only when the coordinator itself cannot update or the stored tracking record no longer exists.
 
-When a valid battery reading rises by more than 50 percentage points compared with its previous valid reading, the integration creates a persistent notification for a possible battery replacement. The notification links directly to that device's **Battery changed** button and remains active until the button is pressed (or the notification is manually dismissed). Startup discovery, newly discovered devices, unavailable readings, and increases of exactly 50 points do not trigger the alert.
+When a valid battery reading rises by more than 50 percentage points compared with its previous valid reading, the integration creates a persistent notification for a possible battery replacement. The notification links to the device overview when the **Battery changed** button is associated with a device. Pressing the button, dismissing the notification manually, or excluding the device clears the alert. Startup discovery, newly discovered devices, unavailable readings, and increases of exactly 50 points do not trigger the alert.
 
 The initial timestamp is recorded when version 2.1.0 or later first discovers a device; the integration cannot infer when an already-installed battery was physically inserted. Press **Battery changed** after installing a fresh battery to establish an accurate date.
 

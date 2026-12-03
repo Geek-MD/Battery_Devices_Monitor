@@ -30,6 +30,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import (
     BATTERY_REPLACEMENT_INCREASE,
     BATTERY_REPLACEMENT_NOTIFICATION_PREFIX,
+    CONF_EXCLUDED_DEVICES,
+    DEFAULT_EXCLUDED_DEVICES,
     DOMAIN,
     STORAGE_KEY,
     STORAGE_VERSION,
@@ -84,6 +86,7 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
         self._storage_lock = asyncio.Lock()
         self._tracking_records: dict[str, BatteryTrackingRecord] = {}
         self._active_tracking: dict[str, str] = {}
+        self.excluded_tracking_ids: set[str] = set()
         self._previous_battery_levels: dict[str, float] = {}
 
     async def async_initialize_tracking(self) -> None:
@@ -143,6 +146,13 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
         async with self._storage_lock:
             if self._reconcile_tracking(data):
                 await self._async_save_tracking()
+        excluded_device_ids = self.excluded_device_ids(data)
+        self.excluded_tracking_ids = {
+            tracking_id
+            for tracking_id, device_id in self._active_tracking.items()
+            if device_id in excluded_device_ids
+        }
+        self._remove_excluded_tracking_entities()
         self._detect_possible_battery_replacements(data)
         self._replace_battery_state_listener(
             {
@@ -178,6 +188,13 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
         entity_registry = er.async_get(self.hass)
 
         for tracking_id, device_id in self._active_tracking.items():
+            if tracking_id in self.excluded_tracking_ids:
+                current_levels.pop(tracking_id, None)
+                persistent_notification.async_dismiss(
+                    self.hass, self._battery_replacement_notification_id(tracking_id)
+                )
+                continue
+
             device = data.get(device_id)
             current_level = self._battery_level(device)
             if current_level is None:
@@ -226,6 +243,24 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
 
         self._previous_battery_levels = current_levels
 
+    def _remove_excluded_tracking_entities(self) -> None:
+        """Remove per-device tracking entities for excluded devices."""
+        if not self.excluded_tracking_ids:
+            return
+        entity_registry = er.async_get(self.hass)
+        for tracking_id in self.excluded_tracking_ids:
+            for platform, suffix in (
+                ("button", "reset_battery_age"),
+                ("select", "battery_type_select"),
+                ("select", "battery_quantity"),
+                ("sensor", "battery_age"),
+            ):
+                entity_id = entity_registry.async_get_entity_id(
+                    platform, DOMAIN, f"{DOMAIN}_{tracking_id}_{suffix}"
+                )
+                if entity_id is not None:
+                    entity_registry.async_remove(entity_id)
+
     @staticmethod
     def _device_aliases(device_id: str, device: dict[str, Any]) -> set[str]:
         """Return all known identities for a deduplicated physical device."""
@@ -233,6 +268,19 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
             device_id,
             *device.get("source_ids", []),
             *device.get("source_entity_ids", []),
+        }
+
+    def excluded_device_ids(self, data: BatteryDeviceData) -> set[str]:
+        """Resolve configured exclusions to the current deduplicated device IDs."""
+        excluded = set(
+            self.entry.options.get(CONF_EXCLUDED_DEVICES, DEFAULT_EXCLUDED_DEVICES)
+        )
+        if not excluded:
+            return set()
+        return {
+            device_id
+            for device_id, device in data.items()
+            if not excluded.isdisjoint(self._device_aliases(device_id, device))
         }
 
     def _registry_tracking_ids(self, device: dict[str, Any]) -> set[str]:

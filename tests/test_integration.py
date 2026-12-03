@@ -399,3 +399,52 @@ async def test_setup_deduplication_and_reactive_update(
     assert hass.states.get(quantity_select_entity_id).state == "3"
     reloaded_change = datetime.fromisoformat(hass.states.get(age_entity_id).state)
     assert datetime.now(UTC) - reloaded_change < timedelta(minutes=1)
+
+    # An exclusion saved as a legacy source entity ID applies to the same device.
+    source_entity_id = "sensor.front_door_lock_battery"
+    battery_attributes = {
+        "device_class": "battery",
+        "unit_of_measurement": PERCENTAGE,
+        "friendly_name": "August battery",
+    }
+    hass.states.async_set(source_entity_id, "10", battery_attributes)
+    await hass.async_block_till_done()
+    hass.states.async_set(source_entity_id, "100", battery_attributes)
+    await hass.async_block_till_done()
+    assert notification_updates[-1][0] is persistent_notification.UpdateType.ADDED
+
+    hass.config_entries.async_update_entry(
+        monitor_entry,
+        options={**monitor_entry.options, CONF_EXCLUDED_DEVICES: [source_entity_id]},
+    )
+    await hass.async_block_till_done()
+    update_type, notifications = notification_updates[-1]
+    assert update_type is persistent_notification.UpdateType.REMOVED
+    assert f"{DOMAIN}_possible_battery_replacement_{lock_tracking_id}" in notifications
+
+    notification_updates.clear()
+    hass.states.async_set(source_entity_id, "10", battery_attributes)
+    await hass.async_block_till_done()
+    hass.states.async_set(source_entity_id, "100", battery_attributes)
+    await hass.async_block_till_done()
+    assert notification_updates == []
+    for entity_id in (
+        reset_entity_id,
+        type_select_entity_id,
+        quantity_select_entity_id,
+        age_entity_id,
+    ):
+        assert entity_registry.async_get(entity_id) is None
+        assert hass.states.get(entity_id) is None
+
+    hass.config_entries.async_update_entry(
+        monitor_entry,
+        options={**monitor_entry.options, CONF_EXCLUDED_DEVICES: []},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(reset_entity_id).state != "unavailable"
+    assert hass.states.get(type_select_entity_id).state == "AA"
+    assert hass.states.get(quantity_select_entity_id).state == "3"
+    assert (
+        datetime.fromisoformat(hass.states.get(age_entity_id).state) == reloaded_change
+    )
