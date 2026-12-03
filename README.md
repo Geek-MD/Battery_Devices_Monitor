@@ -49,6 +49,10 @@ A Home Assistant custom integration that monitors battery-powered devices, provi
 Requires Home Assistant 2026.9.0 or newer. This is the first Home Assistant release
 whose validation engine is Probatio.
 
+Version 2.2.5 classifies Battery Devices Monitor as a service so its existing
+configuration and entities appear under **Integrations** after updating and
+restarting Home Assistant.
+
 Version 2.2.4 links possible battery replacement notifications to the overview of the
 device where the **Battery changed** button is registered.
 
@@ -79,7 +83,10 @@ compatibility with Home Assistant 2027.10.0 and later.
 
 ## ⚙️ Configuration
 
-The integration can be configured through the Home Assistant UI:
+After setup, open **Settings → Devices & services → Integrations → Battery Devices Monitor**.
+Use **Configure** to change the options below, or open the integration's entity list
+to manage its entities. The battery tracking controls are also available on the
+corresponding device pages when the entities are associated with a device.
 
 - **Battery Threshold**: The battery level (1-100%) below which a device is considered to have a problem. Default is 20%.
 - **Excluded Devices**: Select one or more devices to exclude from monitoring. Devices are displayed with their assigned area (if any) in the format "Device Name (Area)" for easier identification. These can be configured in the integration options after initial setup.
