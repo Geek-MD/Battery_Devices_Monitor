@@ -49,6 +49,9 @@ A Home Assistant custom integration that monitors battery-powered devices, provi
 Requires Home Assistant 2026.9.0 or newer. This is the first Home Assistant release
 whose validation engine is Probatio.
 
+Version 2.2.7 reduces startup event bursts by batching refresh requests and
+publishing entity states only when their output changes.
+
 Version 2.2.6 applies device exclusions to possible battery replacement alerts
 and their related tracking entities.
 

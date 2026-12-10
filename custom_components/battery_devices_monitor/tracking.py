@@ -4,13 +4,44 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import BatteryMonitorCoordinator
 
 
-class BatteryTrackingEntity(CoordinatorEntity[BatteryMonitorCoordinator]):
+class BatteryMonitorEntity(CoordinatorEntity[BatteryMonitorCoordinator]):
+    """Publish coordinator updates only when the entity's output changes."""
+
+    _last_published: tuple[Any, ...] | None = None
+
+    def _state_snapshot(self) -> tuple[Any, ...]:
+        available = self.available
+        return (
+            available,
+            self.state if available else None,
+            self.capability_attributes,
+            self.state_attributes if available else None,
+            self.extra_state_attributes if available else None,
+            self.icon,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Remember the initial state Home Assistant will publish on setup."""
+        await super().async_added_to_hass()
+        self._last_published = self._state_snapshot()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Skip writes for unchanged values, attributes, and availability."""
+        snapshot = self._state_snapshot()
+        if snapshot != self._last_published:
+            super()._handle_coordinator_update()
+            self._last_published = snapshot
+
+
+class BatteryTrackingEntity(BatteryMonitorEntity):
     """Base entity bound to one deduplicated physical device."""
 
     _attr_has_entity_name = True

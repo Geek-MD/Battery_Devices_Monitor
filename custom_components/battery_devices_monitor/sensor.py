@@ -10,7 +10,6 @@ from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.core import callback
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     ATTR_DEVICES_ABOVE_THRESHOLD,
@@ -31,7 +30,7 @@ from .const import (
     STATE_WARNING,
 )
 from .coordinator import BatteryMonitorCoordinator
-from .tracking import BatteryTrackingEntity
+from .tracking import BatteryMonitorEntity, BatteryTrackingEntity
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -92,7 +91,7 @@ class LastBatteryChangeSensor(BatteryTrackingEntity, SensorEntity):
         return self.coordinator.last_battery_change(self.tracking_id)
 
 
-class BatteryMonitorSensor(CoordinatorEntity[BatteryMonitorCoordinator], SensorEntity):
+class BatteryMonitorSensor(BatteryMonitorEntity, SensorEntity):
     """Represent the deduplicated overall battery status."""
 
     # Keep the established sensor.battery_monitor_status entity ID.
@@ -288,6 +287,7 @@ class BatteryMonitorSensor(CoordinatorEntity[BatteryMonitorCoordinator], SensorE
                 if device.get("is_zigbee")
             }
 
+    @callback
     def _handle_coordinator_update(self) -> None:
         """Handle a battery-source update."""
         self._process_coordinator_data(fire_events=True)
