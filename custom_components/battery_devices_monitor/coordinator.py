@@ -76,9 +76,10 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize the event-driven coordinator."""
-        super().__init__(hass, logger=_LOGGER, name=DOMAIN)
+        super().__init__(hass, logger=_LOGGER, name=DOMAIN, always_update=False)
         self.entry = entry
         self._event_refresh_task: asyncio.Task[None] | None = None
+        self._event_refresh_pending = False
         self._battery_state_unsub: CALLBACK_TYPE | None = None
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}"
@@ -547,7 +548,16 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
 
     @callback
     def _schedule_event_refresh(self) -> None:
-        """Coalesce same-loop events without the coordinator polling debounce."""
+        """Batch requests and refresh after the current bus dispatch."""
+        self._event_refresh_pending = True
         if self._event_refresh_task and not self._event_refresh_task.done():
             return
-        self._event_refresh_task = self.hass.async_create_task(self.async_refresh())
+        self._event_refresh_task = self.entry.async_create_task(
+            self.hass, self._async_flush_event_refreshes(), eager_start=False
+        )
+
+    async def _async_flush_event_refreshes(self) -> None:
+        """Run a follow-up refresh if events arrived during the previous scan."""
+        while self._event_refresh_pending:
+            self._event_refresh_pending = False
+            await self.async_refresh()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 
 from homeassistant.components import persistent_notification
 from homeassistant.const import ATTR_ENTITY_ID, PERCENTAGE
@@ -25,6 +26,7 @@ from custom_components.battery_devices_monitor.const import (
     DOMAIN,
     EVENT_BATTERY_LOW,
 )
+from custom_components.battery_devices_monitor.utils import discover_battery_devices
 
 
 async def test_setup_deduplication_and_reactive_update(
@@ -200,6 +202,36 @@ async def test_setup_deduplication_and_reactive_update(
     )
     assert "2x AA" not in hass.states.get(type_select_entity_id).attributes["options"]
 
+    monitored_entity_ids = (
+        "sensor.battery_monitor_status",
+        age_entity_id,
+        reset_entity_id,
+        type_select_entity_id,
+        quantity_select_entity_id,
+    )
+    last_reports = {
+        entity_id: hass.states.get(entity_id).last_reported
+        for entity_id in monitored_entity_ids
+    }
+    with patch(
+        "custom_components.battery_devices_monitor.coordinator.discover_battery_devices",
+        wraps=discover_battery_devices,
+    ) as discover:
+        for index in range(20):
+            entity_registry.async_update_entity(
+                "sensor.front_door_lock_battery", name=f"Battery {index}"
+            )
+        discover.assert_not_called()
+        await hass.async_block_till_done()
+        discover.assert_awaited_once()
+
+    # Direct metadata updates also notify the coordinator's listeners.
+    coordinator.async_update_listeners()
+    assert {
+        entity_id: hass.states.get(entity_id).last_reported
+        for entity_id in monitored_entity_ids
+    } == last_reports
+
     await hass.services.async_call(
         "select",
         "select_option",
@@ -207,6 +239,15 @@ async def test_setup_deduplication_and_reactive_update(
         blocking=True,
     )
     assert hass.states.get(type_select_entity_id).state == "AA"
+    assert {
+        entity_id: hass.states.get(entity_id).last_reported
+        for entity_id in monitored_entity_ids
+        if entity_id != type_select_entity_id
+    } == {
+        entity_id: reported
+        for entity_id, reported in last_reports.items()
+        if entity_id != type_select_entity_id
+    }
 
     await hass.services.async_call(
         "select",
