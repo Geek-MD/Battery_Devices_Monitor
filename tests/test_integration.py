@@ -249,6 +249,20 @@ async def test_setup_deduplication_and_reactive_update(
         if entity_id != type_select_entity_id
     }
 
+    # All requested coin-cell formats must be available for manual selection,
+    # even when the source integration reports a different battery type.
+    for battery_type in ("CR2450", "CR2477", "CR3032"):
+        assert (
+            battery_type in hass.states.get(type_select_entity_id).attributes["options"]
+        )
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {ATTR_ENTITY_ID: type_select_entity_id, "option": battery_type},
+            blocking=True,
+        )
+        assert hass.states.get(type_select_entity_id).state == battery_type
+
     await hass.services.async_call(
         "select",
         "select_option",
@@ -430,7 +444,7 @@ async def test_setup_deduplication_and_reactive_update(
     await hass.async_block_till_done()
     reloaded_coordinator = monitor_entry.runtime_data
     assert lock_tracking_id in reloaded_coordinator.active_tracking_ids
-    assert hass.states.get(type_select_entity_id).state == "AA"
+    assert hass.states.get(type_select_entity_id).state == "CR3032"
     migrated_quantity = entity_registry.async_get(quantity_select_entity_id)
     assert migrated_quantity is not None
     assert (
@@ -484,7 +498,7 @@ async def test_setup_deduplication_and_reactive_update(
     )
     await hass.async_block_till_done()
     assert hass.states.get(reset_entity_id).state != "unavailable"
-    assert hass.states.get(type_select_entity_id).state == "AA"
+    assert hass.states.get(type_select_entity_id).state == "CR3032"
     assert hass.states.get(quantity_select_entity_id).state == "3"
     assert (
         datetime.fromisoformat(hass.states.get(age_entity_id).state) == reloaded_change
