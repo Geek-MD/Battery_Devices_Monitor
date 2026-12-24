@@ -93,7 +93,7 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
                 translation_key="not_configured",
             )
         for entry in entries:
-            await entry.runtime_data.async_request_refresh()
+            await entry.runtime_data.async_rescan()
 
     hass.services.async_register(
         DOMAIN,
@@ -123,9 +123,11 @@ async def async_setup_entry(
     """Set up Battery Devices Monitor from a config entry."""
     coordinator = BatteryMonitorCoordinator(hass, entry)
     await coordinator.async_initialize_tracking()
+    # Subscribe before the initial scan: sources created while tracking storage
+    # is being written must not be missed. Our own registry writes are filtered.
+    coordinator.async_start()
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
-    coordinator.async_start()
 
     _remove_legacy_tracking_registry_entries(hass, entry, coordinator)
 

@@ -32,13 +32,57 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-_LOW_BATTERY_MARKERS = ("battery_low", "low_battery", "battery_status")
-_NON_PERCENTAGE_MARKERS = ("battery_voltage", "battery_volts", "battery_health")
+_LOW_BATTERY_MARKERS = ("battery_low", "low_battery")
+# Explicitly reject auxiliary battery measurements, even if their unit is %.
+_NON_PERCENTAGE_MARKERS = (
+    "voltage",
+    "volts",
+    "health",
+    "power",
+    "energy",
+    "current",
+    "temperature",
+    "cycle",
+    "cycles",
+    "count",
+    "quantity",
+    "number",
+    "type",
+    "size",
+    "model",
+    "format",
+    "state",
+    "status",
+    "capacity",
+    "loss",
+    "time",
+    "runtime",
+    "charging",
+    "discharging",
+    "duration",
+    "rate",
+)
+_LEGACY_LEVEL_MARKERS = (
+    "battery_level",
+    "battery_percentage",
+    "battery_percent",
+    "battery_soc",
+    "battery_remaining",
+    "battery_charge_level",
+)
 _UNAVAILABLE_STATES = {"", "none", "unknown", "unavailable"}
-_BINARY_BATTERY_STATES = {"0", "1", "false", "low", "normal", "off", "on", "true"}
 _IDENTIFIER_NORMALIZER = re.compile(r"[^a-z0-9]")
 _POWER_SOURCE_ATTRS = ("power_source", "power_supply", "power_type")
 _MAINS_POWER_MARKERS = ("ac", "dc", "mains", "line", "wired")
+_BATTERY_EVENT_ATTRIBUTES = frozenset(
+    (
+        *BATTERY_ATTRS,
+        *BATTERY_TYPE_ATTRS,
+        *BATTERY_NUMBER_ATTRS,
+        *_POWER_SOURCE_ATTRS,
+        "battery_powered",
+    )
+)
 
 
 @dataclass(slots=True, frozen=True)
@@ -148,7 +192,7 @@ def _battery_reading(state: State) -> tuple[bool, float | None, int]:
     if entity_domain == "binary_sensor" and device_class == BATTERY_DEVICE_CLASS:
         return True, None, 10
 
-    if device_class == BATTERY_DEVICE_CLASS:
+    if device_class == BATTERY_DEVICE_CLASS and unit in (None, "", PERCENTAGE):
         level = _valid_percentage(state.state)
         if level is None:
             return True, None, 450
@@ -167,22 +211,56 @@ def _battery_reading(state: State) -> tuple[bool, float | None, int]:
     if battery_attribute_found:
         return True, None, 300
 
-    if "battery" not in entity_id_lower:
+    # A name alone is only a fallback for actual sensor entities. The unit
+    # belongs to the state, not to the explicit battery attributes above.
+    if entity_domain not in {"sensor", "binary_sensor"}:
+        return False, None, 0
+    if device_class not in (None, "", BATTERY_DEVICE_CLASS) and not (
+        entity_domain == "binary_sensor" and device_class == "problem"
+    ):
+        return False, None, 0
+    if unit not in (None, "", PERCENTAGE):
         return False, None, 0
 
-    normalized_state = str(state.state).strip().lower()
-    if any(marker in entity_id_lower for marker in _LOW_BATTERY_MARKERS):
-        return True, None, 10
-    if any(marker in entity_id_lower for marker in _NON_PERCENTAGE_MARKERS):
+    object_id = entity_id_lower.partition(".")[2]
+    tokens = object_id.split("_")
+    if "battery" not in tokens:
         return False, None, 0
-    if normalized_state in _UNAVAILABLE_STATES:
-        return True, None, 100
-    if normalized_state in _BINARY_BATTERY_STATES and unit != PERCENTAGE:
+
+    auxiliary_tokens = set(tokens).intersection(_NON_PERCENTAGE_MARKERS)
+    if (
+        any(marker in object_id for marker in _LOW_BATTERY_MARKERS)
+        and not auxiliary_tokens
+    ):
+        # Explicit low indicators are useful for availability only.
         return True, None, 10
+    if (
+        "battery_status" in object_id
+        and auxiliary_tokens == {"status"}
+        and (
+            entity_domain == "binary_sensor"
+            or str(state.state).strip().casefold()
+            in {"0", "1", "false", "true", "low", "normal", "on", "off"}
+            | _UNAVAILABLE_STATES
+        )
+    ):
+        return True, None, 10
+    if entity_domain == "binary_sensor":
+        return False, None, 0
+
+    if auxiliary_tokens:
+        return False, None, 0
+
+    # Percentages are meaningful with a battery name. Unitless sensors need a
+    # clearer conventional level name (including HA's numeric ID suffix).
+    without_suffix = re.sub(r"_\d+$", "", object_id)
+    if unit != PERCENTAGE and not (
+        without_suffix.endswith("battery")
+        or any(marker in without_suffix for marker in _LEGACY_LEVEL_MARKERS)
+    ):
+        return False, None, 0
 
     level = _valid_percentage(state.state)
-    if level is None:
-        return True, None, 100
     return True, level, 300 if unit == PERCENTAGE else 150
 
 
@@ -312,6 +390,33 @@ def _battery_number_from_state(state: State) -> int | None:
         if match := re.match(r"^\s*(\d+)\s*[x×]", battery_type, re.IGNORECASE):
             return _positive_battery_number(match.group(1))
     return None
+
+
+def may_affect_battery_discovery(state: State | None) -> bool:
+    """Cheap prefilter for state changes outside the known source groups."""
+    return state is not None and (
+        "battery" in state.entity_id.lower()
+        or state.attributes.get(ATTR_DEVICE_CLASS) == BATTERY_DEVICE_CLASS
+        or not _BATTERY_EVENT_ATTRIBUTES.isdisjoint(state.attributes)
+    )
+
+
+def battery_metadata_signature(
+    state: State | None,
+) -> tuple[bool, str | None, int | None]:
+    """Return power, type and quantity metadata that can affect discovery."""
+    if state is None:
+        return False, None, None
+    return (
+        _declares_mains_power(state),
+        _battery_type_from_state(state),
+        _battery_number_from_state(state),
+    )
+
+
+def battery_reading(state: State | None) -> tuple[bool, float | None, int]:
+    """Read a source without performing registry lookups."""
+    return _battery_reading(state) if state is not None else (False, None, 0)
 
 
 def _source_from_state(
@@ -460,7 +565,7 @@ def _best_source(sources: Iterable[BatterySource]) -> BatterySource:
     return max(source_list, key=lambda item: (item.priority, item.entity_id))
 
 
-def _device_data(sources: list[BatterySource]) -> dict[str, Any]:
+def device_data(sources: list[BatterySource]) -> dict[str, Any]:
     """Create the public and diagnostic representation of a physical device."""
     selected = _best_source(sources)
     source_ids = sorted({source.source_id for source in sources})
@@ -513,6 +618,7 @@ def _device_data(sources: list[BatterySource]) -> dict[str, Any]:
 
 def deduplicate_sources(
     sources: list[BatterySource],
+    source_groups: dict[str, dict[str, BatterySource]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Group battery sources and select one percentage per physical device."""
     if not sources:
@@ -524,13 +630,18 @@ def deduplicate_sources(
 
     devices: dict[str, dict[str, Any]] = {}
     for indexes in _components(sources, groups).values():
-        device_data = _device_data([sources[index] for index in indexes])
-        devices[device_data["id"]] = device_data
+        group = [sources[index] for index in indexes]
+        data = device_data(group)
+        devices[data["id"]] = data
+        if source_groups is not None:
+            source_groups[data["id"]] = {source.entity_id: source for source in group}
     return devices
 
 
 async def discover_battery_devices(
     hass: HomeAssistant,
+    *,
+    source_groups: dict[str, dict[str, BatterySource]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Discover battery sources and return one record per physical device."""
     entity_registry = er.async_get(hass)
@@ -564,6 +675,8 @@ async def discover_battery_devices(
     number_by_device: dict[str, int] = {}
     for state in states:
         entity_entry = entity_registry.async_get(state.entity_id)
+        if entity_entry and entity_entry.platform == DOMAIN:
+            continue
         battery_type = _battery_type_from_state(state)
         battery_number = _battery_number_from_state(state)
         if entity_entry and entity_entry.device_id and battery_type:
@@ -580,7 +693,7 @@ async def discover_battery_devices(
         )
         for source in sources
     ]
-    devices = deduplicate_sources(sources)
+    devices = deduplicate_sources(sources, source_groups)
 
     _LOGGER.debug(
         "Discovered %d battery sources grouped into %d physical devices",

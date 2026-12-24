@@ -94,4 +94,4 @@ class RescanButton(ButtonEntity):
 
     async def async_press(self) -> None:
         """Handle the button press – trigger an immediate rescan of battery entities."""
-        await self._coordinator.async_request_refresh()
+        await self._coordinator.async_rescan()

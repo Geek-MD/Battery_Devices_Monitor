@@ -23,7 +23,7 @@ A Home Assistant custom integration that monitors battery-powered devices, provi
 
 - 🔋 Automatically discovers all battery-powered devices using a reliable, language-independent hybrid strategy: `device_class: battery` (primary), well-known battery attributes (fallback 1), and entity-ID heuristic (fallback 2)
 - 🎯 Physical-device deduplication within one integration and across integrations such as August/Legrand or Ring/MQTT
-- ✅ Percentage-first source selection: a `%` battery sensor is preferred over `battery_low`, status, voltage, and legacy heuristic entities
+- ✅ Percentage-first source selection: a `%` battery sensor is preferred over `battery_low`, status, and legacy heuristic entities
 - 📱 Uses proper device names from Home Assistant's device registry
 - 📍 Area information: device names include their assigned area for easier identification
 - ⚙️ Configurable battery threshold via UI
@@ -48,6 +48,11 @@ A Home Assistant custom integration that monitors battery-powered devices, provi
 
 Requires Home Assistant 2026.9.0 or newer. This is the first Home Assistant release
 whose validation engine is Probatio.
+
+Version 2.2.9 addresses issue #55: it rejects non-level battery measurements,
+limits registry-triggered discovery to relevant changes, and updates known battery
+groups incrementally. Structural changes are coalesced over ten seconds; manual
+rescans and known battery level updates remain immediate.
 
 Version 2.2.8 adds CR2450, CR2477, and CR3032 to the battery type dropdown.
 
@@ -125,7 +130,11 @@ Within each physical-device group, the selected source order is:
 1. A `sensor` with `device_class: battery` and unit `%`.
 2. Another valid `device_class: battery` percentage.
 3. A valid percentage from a known battery attribute.
-4. A valid legacy battery entity-ID heuristic.
+4. A valid legacy battery entity-ID heuristic limited to sensor entities with compatible units and device classes. Unitless sensors must use a conventional battery-level name; binary battery-low/status flags are never interpreted as percentages.
+
+Explicit battery attributes on other entities (e.g. locks and climate devices)
+remain supported regardless of the native entity unit. Auxiliary measurements
+such as battery power, temperature, health, and cycle count are not levels.
 5. A binary `battery_low`/status entity only when no percentage exists; it is listed as unavailable because it cannot be compared with the configured threshold.
 
 All percentages must be finite and between 0 and 100. If equally reliable percentage sources disagree, the lowest value is used so that a low battery is not hidden. Source entities and integrations are included in downloaded diagnostics, while the public sensor attributes continue to show one entry per physical device.
@@ -476,7 +485,7 @@ Fired when a Zigbee device appears in `devices_without_battery_info`. This event
 
 ## Development
 
-The event-driven coordinator performs one discovery pass at startup and refreshes when a battery source or the entity/device registry changes. It stores runtime state in `ConfigEntry.runtime_data`, groups physical devices before classifying their battery level, and does not poll Home Assistant periodically. Per-device battery replacement dates, battery types, and source aliases are persisted in Home Assistant's `.storage` directory.
+The event-driven coordinator discovers sources at startup and caches their deduplicated physical-device groups. Ordinary battery readings update only their affected group; they do not trigger a complete discovery or tracking-storage rewrite. New or removed sources and relevant registry or metadata changes trigger a debounced discovery (ten-second window). The integration ignores its own registry events. The rescan service and button bypass the delay. It stores runtime state in `ConfigEntry.runtime_data`, groups physical devices before classifying their battery level, and does not poll Home Assistant periodically. Per-device battery replacement dates, battery types, and source aliases are persisted in Home Assistant's `.storage` directory.
 
 Config-flow and service-action schemas import Probatio directly. Home Assistant 2026.9.0
 or newer is therefore required; older releases still depend on Voluptuous and are not
