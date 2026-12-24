@@ -1,1 +1,4 @@
 pytest-homeassistant-custom-component==0.13.366
+
+# Match Home Assistant 2026.9.3; newer versions remove test fixture APIs.
+habluetooth==6.26.11
