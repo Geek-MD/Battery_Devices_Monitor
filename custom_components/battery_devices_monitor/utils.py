@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-_LOW_BATTERY_MARKERS = ("battery_low", "low_battery")
 # Explicitly reject auxiliary battery measurements, even if their unit is %.
 _NON_PERCENTAGE_MARKERS = (
     "voltage",
@@ -223,19 +222,23 @@ def _battery_reading(state: State) -> tuple[bool, float | None, int]:
         return False, None, 0
 
     object_id = entity_id_lower.partition(".")[2]
-    tokens = object_id.split("_")
+    # Strip HA's numeric ID suffix and use the last battery token: everything
+    # before it can be the device name (e.g. temperature_sensor_battery).
+    tokens = re.sub(r"_\d+$", "", object_id).split("_")
     if "battery" not in tokens:
         return False, None, 0
+    battery_index = len(tokens) - 1 - tokens[::-1].index("battery")
+    measurement = tokens[battery_index + 1 :]
+    auxiliary_tokens = set(measurement).intersection(_NON_PERCENTAGE_MARKERS)
+    low_indicator = measurement[:1] == ["low"] or (
+        battery_index > 0 and tokens[battery_index - 1] == "low"
+    )
 
-    auxiliary_tokens = set(tokens).intersection(_NON_PERCENTAGE_MARKERS)
-    if (
-        any(marker in object_id for marker in _LOW_BATTERY_MARKERS)
-        and not auxiliary_tokens
-    ):
+    if low_indicator and not auxiliary_tokens:
         # Explicit low indicators are useful for availability only.
         return True, None, 10
     if (
-        "battery_status" in object_id
+        measurement[:1] == ["status"]
         and auxiliary_tokens == {"status"}
         and (
             entity_domain == "binary_sensor"
@@ -252,11 +255,14 @@ def _battery_reading(state: State) -> tuple[bool, float | None, int]:
         return False, None, 0
 
     # Percentages are meaningful with a battery name. Unitless sensors need a
-    # clearer conventional level name (including HA's numeric ID suffix).
-    without_suffix = re.sub(r"_\d+$", "", object_id)
+    # clearer conventional level name, not a substring of an unrelated token.
+    measurement_name = "_".join(tokens[battery_index:])
     if unit != PERCENTAGE and not (
-        without_suffix.endswith("battery")
-        or any(marker in without_suffix for marker in _LEGACY_LEVEL_MARKERS)
+        not measurement
+        or any(
+            measurement_name == marker or measurement_name.startswith(f"{marker}_")
+            for marker in _LEGACY_LEVEL_MARKERS
+        )
     ):
         return False, None, 0
 

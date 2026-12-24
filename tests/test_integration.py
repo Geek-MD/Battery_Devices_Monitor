@@ -703,3 +703,33 @@ async def test_incremental_source_selection_and_registry_changes(
         assert coordinator.data[device.id]["name"] == "Updated remote"
         assert discover.await_count == 2
         assert coordinator.active_tracking_ids == tracking_ids
+
+
+async def test_device_name_prefix_does_not_hide_low_battery(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """A temperature sensor's battery level must still trigger low alerts."""
+    battery = "sensor.temperature_sensor_battery"
+    measurement = "sensor.temperature_sensor_battery_temperature"
+    attrs = {"unit_of_measurement": PERCENTAGE}
+    hass.states.async_set(battery, "68", attrs)
+    hass.states.async_set(measurement, "8", attrs)
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    events = []
+    hass.bus.async_listen(EVENT_BATTERY_LOW, events.append)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await _flush_discovery(hass)
+    coordinator = entry.runtime_data
+    assert set(coordinator.data) == {battery}
+    assert events == []
+
+    hass.states.async_set(battery, "8", attrs)
+    await hass.async_block_till_done()
+    status = hass.states.get("sensor.battery_monitor_status")
+    assert status.state == "Problem"
+    assert status.attributes[ATTR_TOTAL_MONITORED_DEVICES] == 1
+    assert len(events) == 1
+    assert events[0].data["entity_id"] == battery
+    assert events[0].data["battery_level"] == 8

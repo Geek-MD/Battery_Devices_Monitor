@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reject non-level battery measurements (including power, energy, current,
   temperature, cycle counts, and charge-state sensors) in the name fallback.
   Preserve explicit battery attributes and valid zero/one percent readings.
+  Interpret auxiliary measurement markers after the battery token, so device
+  names such as temperature or power sensors do not hide real batteries.
 - Ignore self-originated and irrelevant registry events; batch structural
   rediscovery in a ten-second window.
 - Update only the affected physical-device source group when its battery

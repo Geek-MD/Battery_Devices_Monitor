@@ -135,6 +135,8 @@ Within each physical-device group, the selected source order is:
 Explicit battery attributes on other entities (e.g. locks and climate devices)
 remain supported regardless of the native entity unit. Auxiliary measurements
 such as battery power, temperature, health, and cycle count are not levels.
+A device-name prefix (e.g. `sensor.temperature_sensor_battery`) does not
+exclude a valid battery level.
 5. A binary `battery_low`/status entity only when no percentage exists; it is listed as unavailable because it cannot be compared with the configured threshold.
 
 All percentages must be finite and between 0 and 100. If equally reliable percentage sources disagree, the lowest value is used so that a low battery is not hidden. Source entities and integrations are included in downloaded diagnostics, while the public sensor attributes continue to show one entry per physical device.
