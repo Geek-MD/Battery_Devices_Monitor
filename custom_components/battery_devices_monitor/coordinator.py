@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 import logging
 import re
@@ -10,7 +11,10 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 from homeassistant.components import persistent_notification
-from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, callback
+from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import Event, EventStateChangedData, callback
+from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import (
     EVENT_DEVICE_REGISTRY_UPDATED,
     EventDeviceRegistryUpdatedData,
@@ -20,10 +24,6 @@ from homeassistant.helpers.entity_registry import (
     EventEntityRegistryUpdatedData,
 )
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import (
-    async_track_state_added_domain,
-    async_track_state_change_event,
-)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
@@ -36,11 +36,18 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
-from .utils import discover_battery_devices, has_battery_attribute
+from .utils import (
+    BatterySource,
+    battery_metadata_signature,
+    battery_reading,
+    device_data,
+    discover_battery_devices,
+    may_affect_battery_discovery,
+)
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
-    from homeassistant.core import HomeAssistant, State
+    from homeassistant.core import HomeAssistant
 
 type BatteryDeviceData = dict[str, dict[str, Any]]
 
@@ -55,6 +62,31 @@ class BatteryTrackingRecord(TypedDict):
 
 
 _LOGGER = logging.getLogger(__name__)
+DISCOVERY_COOLDOWN = 10.0
+_ENTITY_DISCOVERY_CHANGES = {
+    "device_id",
+    "disabled_by",
+    "area_id",
+    "name",
+    "original_name",
+    "device_class",
+    "original_device_class",
+    "unit_of_measurement",
+    "entity_id",
+    "config_entry_id",
+    "platform",
+}
+_DEVICE_DISCOVERY_CHANGES = {
+    "area_id",
+    "name",
+    "name_by_user",
+    "identifiers",
+    "connections",
+    "config_entry_id",
+    "config_entries",
+    "disabled_by",
+}
+_EMPTY_METADATA = (False, None, None)
 _QUANTIFIED_BATTERY_TYPE = re.compile(r"^\s*(\d+)\s*[x×]\s*(.+?)\s*$", re.I)
 
 
@@ -78,15 +110,30 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
         """Initialize the event-driven coordinator."""
         super().__init__(hass, logger=_LOGGER, name=DOMAIN, always_update=False)
         self.entry = entry
-        self._event_refresh_task: asyncio.Task[None] | None = None
-        self._event_refresh_pending = False
-        self._battery_state_unsub: CALLBACK_TYPE | None = None
+        # A separate structural debouncer is intentional: HA's
+        # async_set_updated_data cancels its own refresh debouncer, so an
+        # ordinary level update must not cancel a pending discovery.
+        self._discovery_debouncer = Debouncer(
+            hass,
+            _LOGGER,
+            cooldown=DISCOVERY_COOLDOWN,
+            immediate=False,
+            function=self.async_refresh,
+        )
+        self._refreshing = False
+        self._reconciled_equal_data = False
+        self._source_groups: dict[str, dict[str, BatterySource]] = {}
+        self._group_by_entity: dict[str, str] = {}
+        self._source_device_ids: set[str] = set()
+        self._own_entity_ids: set[str] = set()
+        self._own_device_ids: set[str] = set()
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}"
         )
         self._storage_lock = asyncio.Lock()
         self._tracking_records: dict[str, BatteryTrackingRecord] = {}
         self._active_tracking: dict[str, str] = {}
+        self._tracking_by_device: dict[str, str] = {}
         self.excluded_tracking_ids: set[str] = set()
         self._previous_battery_levels: dict[str, float] = {}
 
@@ -142,27 +189,48 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
             await self._async_save_tracking()
 
     async def _async_update_data(self) -> BatteryDeviceData:
-        """Discover and deduplicate all battery-powered devices."""
-        data = await discover_battery_devices(self.hass)
-        async with self._storage_lock:
-            if self._reconcile_tracking(data):
-                await self._async_save_tracking()
-        excluded_device_ids = self.excluded_device_ids(data)
-        self.excluded_tracking_ids = {
-            tracking_id
-            for tracking_id, device_id in self._active_tracking.items()
-            if device_id in excluded_device_ids
-        }
-        self._remove_excluded_tracking_entities()
-        self._detect_possible_battery_replacements(data)
-        self._replace_battery_state_listener(
-            {
-                entity_id
-                for device in data.values()
-                for entity_id in device.get("source_entity_ids", [])
+        """Discover and deduplicate sources only for a structural refresh."""
+        self._refreshing = True
+        self._reconciled_equal_data = False
+        try:
+            groups: dict[str, dict[str, BatterySource]] = {}
+            data = await discover_battery_devices(self.hass, source_groups=groups)
+            async with self._storage_lock:
+                if self._reconcile_tracking(data):
+                    await self._async_save_tracking()
+                    self._reconciled_equal_data = (
+                        self.last_update_success and self.data == data
+                    )
+            excluded_device_ids = self.excluded_device_ids(data)
+            self.excluded_tracking_ids = {
+                tracking_id
+                for tracking_id, device_id in self._active_tracking.items()
+                if device_id in excluded_device_ids
             }
-        )
-        return data
+            self._remove_excluded_tracking_entities()
+            self._detect_possible_battery_replacements(data)
+            self._source_groups = groups
+            self._group_by_entity = {
+                entity_id: group_id
+                for group_id, group in groups.items()
+                for entity_id in group
+            }
+            self._source_device_ids = {
+                source.device_id
+                for group in groups.values()
+                for source in group.values()
+                if source.device_id is not None
+            }
+            return data
+        finally:
+            self._refreshing = False
+
+    @callback
+    def _async_refresh_finished(self) -> None:
+        """Publish changed tracking metadata even if discovered data is equal."""
+        if self._reconciled_equal_data and self.last_update_success:
+            self._reconciled_equal_data = False
+            self.async_update_listeners()
 
     @staticmethod
     def _battery_level(device: dict[str, Any] | None) -> float | None:
@@ -179,16 +247,26 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
         """Return the stable persistent-notification ID for a tracked device."""
         return f"{BATTERY_REPLACEMENT_NOTIFICATION_PREFIX}_{tracking_id}"
 
-    def _detect_possible_battery_replacements(self, data: BatteryDeviceData) -> None:
-        """Notify when a valid battery level rises by over 50 percentage points."""
-        current_levels = {
-            tracking_id: level
-            for tracking_id, level in self._previous_battery_levels.items()
-            if tracking_id in self._active_tracking
-        }
+    def _detect_possible_battery_replacements(
+        self, data: BatteryDeviceData, changed_device_id: str | None = None
+    ) -> None:
+        """Check replacements in all groups, or only the changed group."""
+        if changed_device_id is None:
+            current_levels = {
+                tracking_id: level
+                for tracking_id, level in self._previous_battery_levels.items()
+                if tracking_id in self._active_tracking
+            }
+            active = self._active_tracking
+        else:
+            tracking_id = self._tracking_by_device.get(changed_device_id)
+            if tracking_id is None:
+                return
+            current_levels = self._previous_battery_levels
+            active = {tracking_id: changed_device_id}
         entity_registry = er.async_get(self.hass)
 
-        for tracking_id, device_id in self._active_tracking.items():
+        for tracking_id, device_id in active.items():
             if tracking_id in self.excluded_tracking_ids:
                 current_levels.pop(tracking_id, None)
                 persistent_notification.async_dismiss(
@@ -200,9 +278,8 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
             current_level = self._battery_level(device)
             if current_level is None:
                 continue
-            current_levels[tracking_id] = current_level
-
             previous_level = self._previous_battery_levels.get(tracking_id)
+            current_levels[tracking_id] = current_level
             if (
                 previous_level is None
                 or current_level - previous_level <= BATTERY_REPLACEMENT_INCREASE
@@ -389,6 +466,9 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
             active_tracking[tracking_id] = device_id
 
         self._active_tracking = active_tracking
+        self._tracking_by_device = {
+            device: tracking for tracking, device in active_tracking.items()
+        }
         return changed
 
     async def _async_save_tracking(self) -> None:
@@ -478,86 +558,182 @@ class BatteryMonitorCoordinator(DataUpdateCoordinator[BatteryDeviceData]):
         self.async_update_listeners()
 
     def async_start(self) -> None:
-        """Listen for battery state and registry changes."""
-        self.entry.async_on_unload(self._remove_battery_state_listener)
+        """Listen for meaningful source and registry changes."""
+        entity_registry = er.async_get(self.hass)
+        self._own_entity_ids.update(
+            entity.entity_id
+            for entity in er.async_entries_for_config_entry(
+                entity_registry, self.entry.entry_id
+            )
+        )
+        device_registry = dr.async_get(self.hass)
+        self._own_device_ids.update(
+            device.id
+            for device in dr.async_entries_for_config_entry(
+                device_registry, self.entry.entry_id
+            )
+            if any(domain == DOMAIN for domain, _ in device.identifiers)
+        )
+        self.entry.async_on_unload(self._discovery_debouncer.async_shutdown)
+        # One lightweight listener also detects sources newly gaining a
+        # battery attribute, including locks, climate entities, etc.
         self.entry.async_on_unload(
-            async_track_state_added_domain(
-                self.hass,
-                {"binary_sensor", "sensor"},
-                self._async_state_changed,
+            self.hass.bus.async_listen(EVENT_STATE_CHANGED, self._async_state_changed)
+        )
+        self.entry.async_on_unload(
+            self.hass.bus.async_listen(
+                EVENT_ENTITY_REGISTRY_UPDATED, self._async_entity_registry_changed
             )
         )
         self.entry.async_on_unload(
             self.hass.bus.async_listen(
-                EVENT_ENTITY_REGISTRY_UPDATED,
-                self._async_entity_registry_changed,
-            )
-        )
-        self.entry.async_on_unload(
-            self.hass.bus.async_listen(
-                EVENT_DEVICE_REGISTRY_UPDATED,
-                self._async_device_registry_changed,
+                EVENT_DEVICE_REGISTRY_UPDATED, self._async_device_registry_changed
             )
         )
 
-    @staticmethod
-    def _is_battery_state(state: State | None) -> bool:
-        """Return whether an event state is a battery source."""
-        return state is not None and has_battery_attribute(state)
+    @callback
+    def _is_own_entity(self, entity_id: str) -> bool:
+        """Recognize our entities, including their removal events."""
+        entity = er.async_get(self.hass).async_get(entity_id)
+        if entity is not None:
+            if (
+                entity.platform == DOMAIN
+                or entity.config_entry_id == self.entry.entry_id
+            ):
+                self._own_entity_ids.add(entity_id)
+                return True
+            self._own_entity_ids.discard(entity_id)
+            return False
+        return entity_id in self._own_entity_ids
 
     @callback
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
-        """Request a refresh only when a battery source changes."""
+        """Apply a level change to its cached group; discover structural changes."""
+        entity_id = event.data["entity_id"]
+        if entity_id in self._own_entity_ids:
+            return
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
-        if not (self._is_battery_state(old_state) or self._is_battery_state(new_state)):
+        group_id = self._group_by_entity.get(entity_id)
+        if group_id is None and not (
+            may_affect_battery_discovery(old_state)
+            or may_affect_battery_discovery(new_state)
+        ):
             return
-        self._schedule_event_refresh()
+        old_reading = battery_reading(old_state)
+        new_reading = battery_reading(new_state)
+        old_metadata = battery_metadata_signature(old_state)
+        new_metadata = battery_metadata_signature(new_state)
+        candidate, level, priority = new_reading
 
-    @callback
-    def _replace_battery_state_listener(self, entity_ids: set[str]) -> None:
-        """Track only entities that contributed to the latest snapshot."""
-        self._remove_battery_state_listener()
-        if entity_ids:
-            self._battery_state_unsub = async_track_state_change_event(
-                self.hass,
-                entity_ids,
-                self._async_state_changed,
-            )
+        # Metadata changes can come from other entities on the same device.
+        metadata_changed = old_metadata != new_metadata
+        if group_id is None:
+            if (
+                not metadata_changed
+                and old_reading[0] == candidate
+                and not (self._refreshing and candidate and old_reading != new_reading)
+            ):
+                return
+            if self._is_own_entity(entity_id):
+                return
+            if not (candidate or old_reading[0]):
+                entity = er.async_get(self.hass).async_get(entity_id)
+                if entity is None or entity.device_id is None:
+                    return
+            self._schedule_event_refresh()
+            return
 
-    @callback
-    def _remove_battery_state_listener(self) -> None:
-        """Remove the current dynamic battery listener."""
-        if self._battery_state_unsub:
-            self._battery_state_unsub()
-            self._battery_state_unsub = None
+        if self._is_own_entity(entity_id):
+            return
+        if not candidate or self._refreshing or not self.last_update_success:
+            self._schedule_event_refresh()
+            return
+        if metadata_changed or (
+            old_state is not None
+            and new_state is not None
+            and old_state.attributes.get("friendly_name")
+            != new_state.attributes.get("friendly_name")
+        ):
+            self._schedule_event_refresh()
+        if new_metadata[0]:
+            # Mains-power changes may invalidate the whole group.
+            return
+        group = self._source_groups[group_id]
+        source = group[entity_id]
+        if (level, priority) == (source.level, source.priority):
+            return
+        group[entity_id] = replace(source, level=level, priority=priority)
+        updated = device_data(list(group.values()))
+        if self.data[group_id] == updated:
+            return
+        new_data = {**self.data, group_id: updated}
+        self._detect_possible_battery_replacements(new_data, group_id)
+        self.async_set_updated_data(new_data)
 
     @callback
     def _async_entity_registry_changed(
-        self, _event: Event[EventEntityRegistryUpdatedData]
+        self, event: Event[EventEntityRegistryUpdatedData]
     ) -> None:
-        """Refresh after an entity registry change."""
-        self._schedule_event_refresh()
+        """Ignore our writes and registry changes irrelevant to discovery."""
+        event_data = event.data
+        entity_id = event_data["entity_id"]
+        old_id = (
+            event_data.get("old_entity_id", entity_id)
+            if event_data["action"] == "update"
+            else entity_id
+        )
+        # A rename or removal can arrive after the registry entry disappears.
+        if self._is_own_entity(entity_id) or old_id in self._own_entity_ids:
+            self._own_entity_ids.add(entity_id)
+            return
+        if event_data["action"] == "update" and not (
+            old_id != entity_id
+            or _ENTITY_DISCOVERY_CHANGES.intersection(event_data["changes"])
+        ):
+            return
+        if entity_id in self._group_by_entity or old_id in self._group_by_entity:
+            self._schedule_event_refresh()
+            return
+        state = self.hass.states.get(entity_id) or self.hass.states.get(old_id)
+        if (
+            battery_reading(state)[0]
+            or battery_metadata_signature(state) != _EMPTY_METADATA
+        ):
+            self._schedule_event_refresh()
 
     @callback
     def _async_device_registry_changed(
-        self, _event: Event[EventDeviceRegistryUpdatedData]
+        self, event: Event[EventDeviceRegistryUpdatedData]
     ) -> None:
-        """Refresh after a device registry change."""
+        """Only rediscover when a relevant physical device changes."""
+        event_data = event.data
+        device_id = event_data["device_id"]
+        device = dr.async_get(self.hass).async_get(device_id)
+        if device is not None and any(
+            domain == DOMAIN for domain, _ in device.identifiers
+        ):
+            self._own_device_ids.add(device_id)
+            return
+        if (
+            device_id in self._own_device_ids
+            or device_id not in self._source_device_ids
+        ):
+            return
+        if event_data[
+            "action"
+        ] == "update" and not _DEVICE_DISCOVERY_CHANGES.intersection(
+            event_data["changes"]
+        ):
+            return
         self._schedule_event_refresh()
+
+    async def async_rescan(self) -> None:
+        """Perform a user-requested full scan without waiting for the cooldown."""
+        self._discovery_debouncer.async_cancel()
+        await self.async_refresh()
 
     @callback
     def _schedule_event_refresh(self) -> None:
-        """Batch requests and refresh after the current bus dispatch."""
-        self._event_refresh_pending = True
-        if self._event_refresh_task and not self._event_refresh_task.done():
-            return
-        self._event_refresh_task = self.entry.async_create_task(
-            self.hass, self._async_flush_event_refreshes(), eager_start=False
-        )
-
-    async def _async_flush_event_refreshes(self) -> None:
-        """Run a follow-up refresh if events arrived during the previous scan."""
-        while self._event_refresh_pending:
-            self._event_refresh_pending = False
-            await self.async_refresh()
+        """Coalesce structural changes into one scan per cooldown window."""
+        self._discovery_debouncer.async_schedule_call()

@@ -19,6 +19,7 @@ from custom_components.battery_devices_monitor.utils import (
     deduplicate_sources,
     get_battery_level,
     has_battery_but_unavailable,
+    has_battery_attribute,
 )
 
 
@@ -273,3 +274,145 @@ def test_battery_sensor_percentage_is_accepted() -> None:
     )
 
     assert get_battery_level(state) == 63
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "value", "device_class", "unit"),
+    [
+        ("sensor.battery_charge_power", "151", "power", "W"),
+        ("sensor.battery_charge_power_average_last_30mins", "165.73", "power", "W"),
+        ("sensor.enpal_battery_lade_entladeleistung", "151", "power", "W"),
+        ("sensor.enpal_battery_busstrom", "0.2", "current", "A"),
+        ("sensor.battery_day_charge_with_loss", "0.0", "energy", "kWh"),
+        ("sensor.nokia_x20_battery_temperature", "19.5", "temperature", "°C"),
+        ("sensor.nokia_x20_battery_cycle_count", "70", None, None),
+        ("sensor.c20_pro_battery_state", "charging", None, None),
+        ("input_number.battery_charge_loss_daily", "0.0", None, "kWh"),
+        ("sensor.thermo_battery", "high", "enum", None),
+        ("sensor.battery_voltage", "12", None, "V"),
+        ("sensor.battery_health", "89", None, "%"),
+        ("sensor.battery_type", "CR2032", None, None),
+        ("sensor.battery_charging", "90", None, "%"),
+    ],
+)
+def test_issue_55_non_battery_sensors_are_not_candidates(
+    entity_id: str, value: str, device_class: str | None, unit: str | None
+) -> None:
+    """Reject non-level measurements even while unavailable."""
+    attributes = {
+        key: val
+        for key, val in {
+            ATTR_DEVICE_CLASS: device_class,
+            ATTR_UNIT_OF_MEASUREMENT: unit,
+        }.items()
+        if val is not None
+    }
+    for reading in (value, "10", "90", "unavailable"):
+        state = State(entity_id, reading, attributes)
+        assert get_battery_level(state) is None
+        assert not has_battery_attribute(state)
+        assert not has_battery_but_unavailable(state)
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "value", "attributes", "expected"),
+    [
+        ("sensor.phone_battery", "0", {}, 0),
+        ("sensor.phone_battery", "1", {}, 1),
+        ("sensor.room_battery_level_2", "75", {}, 75),
+        ("sensor.battery_percentage_phone", "38", {}, 38),
+        ("sensor.remote_battery", "45", {ATTR_UNIT_OF_MEASUREMENT: "%"}, 45),
+        ("lock.front_door", "locked", {"battery_level": 38}, 38),
+        ("climate.room", "heat", {"battery": 22}, 22),
+        (
+            "binary_sensor.remote_battery_low",
+            "on",
+            {ATTR_DEVICE_CLASS: "battery"},
+            None,
+        ),
+        ("sensor.remote_battery_level", "unavailable", {}, None),
+    ],
+)
+def test_legitimate_sources_remain_candidates(
+    entity_id: str, value: str, attributes: dict[str, Any], expected: int | None
+) -> None:
+    """Retain battery semantics, percent readings, and explicit attributes."""
+    state = State(entity_id, value, attributes)
+    assert has_battery_attribute(state)
+    assert get_battery_level(state) == expected
+
+
+def test_battery_status_is_not_charging_state() -> None:
+    """A generic charging status does not describe a low battery indicator."""
+    assert not has_battery_attribute(State("sensor.phone_battery_status", "charging"))
+    assert has_battery_but_unavailable(State("sensor.phone_battery_status", "low"))
+    assert has_battery_but_unavailable(
+        State("binary_sensor.remote_battery_low", "on", {"device_class": "problem"})
+    )
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "attributes"),
+    [
+        ("sensor.temperature_sensor_battery", {ATTR_UNIT_OF_MEASUREMENT: "%"}),
+        ("sensor.temperature_sensor_battery_level_2", {}),
+        ("sensor.power_meter_battery_percentage", {ATTR_UNIT_OF_MEASUREMENT: "%"}),
+        ("sensor.energy_monitor_battery", {}),
+        ("sensor.current_meter_battery_level", {}),
+        ("sensor.health_tracker_battery", {ATTR_UNIT_OF_MEASUREMENT: "%"}),
+        ("sensor.cycle_count_monitor_battery", {}),
+        ("sensor.battery_temperature_sensor_battery", {}),
+        ("sensor.battery_low_monitor_battery", {}),
+        ("sensor.battery_status_monitor_battery", {}),
+    ],
+)
+def test_auxiliary_words_in_device_prefix_do_not_hide_battery_levels(
+    entity_id: str, attributes: dict[str, Any]
+) -> None:
+    """A device name may contain auxiliary terms or even another battery word."""
+    assert get_battery_level(State(entity_id, "8", attributes)) == 8
+    assert get_battery_level(State(entity_id, "0", attributes)) == 0
+    assert has_battery_but_unavailable(State(entity_id, "unavailable", attributes))
+
+
+@pytest.mark.parametrize(
+    "entity_id",
+    [
+        "sensor.temperature_sensor_battery_temperature",
+        "sensor.power_meter_battery_power",
+        "sensor.energy_monitor_battery_energy",
+        "sensor.remote_battery_health",
+        "sensor.remote_battery_cycle_count",
+        "sensor.remote_battery_charging",
+        "sensor.remote_battery_low_temperature",
+    ],
+)
+def test_auxiliary_words_in_measurement_suffix_still_rejected(entity_id: str) -> None:
+    """A percentage unit cannot turn auxiliary measurements into battery levels."""
+    for reading in ("8", "90", "unavailable"):
+        state = State(entity_id, reading, {ATTR_UNIT_OF_MEASUREMENT: "%"})
+        assert not has_battery_attribute(state)
+        assert not has_battery_but_unavailable(state)
+
+
+def test_prefixed_low_battery_flags_remain_status_only() -> None:
+    """Distinguish low-battery indicators from percentage sensors."""
+    for entity_id in (
+        "binary_sensor.temperature_sensor_battery_low",
+        "binary_sensor.power_meter_low_battery",
+        "sensor.temperature_sensor_battery_status",
+    ):
+        state = State(entity_id, "1")
+        assert has_battery_but_unavailable(state)
+        assert get_battery_level(state) is None
+
+
+def test_prefix_does_not_override_incompatible_unit_or_device_class() -> None:
+    """A conventional name alone cannot override explicit measurement semantics."""
+    for attrs in (
+        {ATTR_UNIT_OF_MEASUREMENT: "°C"},
+        {ATTR_DEVICE_CLASS: "temperature"},
+    ):
+        assert not has_battery_attribute(
+            State("sensor.temperature_sensor_battery", "8", attrs)
+        )

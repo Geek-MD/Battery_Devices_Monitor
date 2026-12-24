@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.9] - 2026-12-24
+
+### Fixed
+
+- Reject non-level battery measurements (including power, energy, current,
+  temperature, cycle counts, and charge-state sensors) in the name fallback.
+  Preserve explicit battery attributes and valid zero/one percent readings.
+  Interpret auxiliary measurement markers after the battery token, so device
+  names such as temperature or power sensors do not hide real batteries.
+- Ignore self-originated and irrelevant registry events; batch structural
+  rediscovery in a ten-second window.
+- Update only the affected physical-device source group when its battery
+  reading changes, without rescanning Home Assistant or rewriting tracking
+  storage. Manual rescans remain immediate.
+- Notify listeners when reconciliation changes tracking metadata even if
+  the discovered source data is unchanged.
+- Add regression and high-volume event tests for issue #55.
+
 ## [2.2.8] - 2026-12-24
 
 ### Added
